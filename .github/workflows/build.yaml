@@ -1,0 +1,152 @@
+name: Build public Qik Hello API image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full SHA from the approved private source branch
+        required: true
+        type: string
+      correlation_id:
+        description: Opaque private dispatch identifier
+        required: true
+        type: string
+
+run-name: Qik Hello API ${{ inputs.source_sha }} (${{ inputs.correlation_id }})
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: hello-api-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs and fixed private source repository
+        id: source
+        env:
+          SOURCE_REPOSITORY: QikEcommerce/qike-backend
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+          RELEASE_OWNER: ${{ github.repository_owner }}
+          DISPATCH_ACTOR: ${{ github.actor }}
+          EXPECTED_DISPATCH_ACTOR: ${{ vars.QIK_CI_DISPATCH_ACTOR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CORRELATION_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]]
+          [[ -n "$EXPECTED_DISPATCH_ACTOR" ]] || {
+            echo "Configure QIK_CI_DISPATCH_ACTOR with the installed dispatch App bot login." >&2
+            exit 1
+          }
+          [[ "${DISPATCH_ACTOR,,}" == "${EXPECTED_DISPATCH_ACTOR,,}" ]] || {
+            echo "Only the configured dispatch App may start public builds." >&2
+            exit 1
+          }
+          [[ "$SOURCE_REPOSITORY" == */* ]]
+          owner="${SOURCE_REPOSITORY%%/*}"
+          repository="${SOURCE_REPOSITORY#*/}"
+          [[ "${SOURCE_REPOSITORY#*/}" != */* ]]
+          [[ "${owner,,}" == "${RELEASE_OWNER,,}" ]] || {
+            echo "Public build source must be in this organization." >&2
+            exit 1
+          }
+          [[ "$repository" =~ ^[A-Za-z0-9._-]+$ ]]
+          {
+            echo "owner=$owner"
+            echo "repository=$repository"
+            echo "full_name=$owner/$repository"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create source-read token for one private repo
+        id: source-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.QIK_CI_SOURCE_APP_ID }}
+          private-key: ${{ secrets.QIK_CI_SOURCE_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.repository }}
+          permission-contents: read
+      - name: Checkout the exact private commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ steps.source.outputs.full_name }}
+          ref: ${{ inputs.source_sha }}
+          token: ${{ steps.source-token.outputs.token }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the commit is reachable from private main
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_REPOSITORY: ${{ steps.source.outputs.full_name }}
+          SOURCE_TOKEN: ${{ steps.source-token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 | tr -d '\n')"
+          git -C source -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags "https://github.com/$SOURCE_REPOSITORY.git" \
+            refs/heads/main:refs/remotes/origin/main
+          git -C source merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main
+          unset SOURCE_TOKEN auth
+      - name: Test
+        env:
+          CARGO_TERM_COLOR: always
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          rustup default 1.92.0
+          cargo test --locked --manifest-path source/Cargo.toml
+      - name: Build and publish the architecture-matched image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/qik-hello-api
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_REPOSITORY: ${{ steps.source.outputs.full_name }}
+          CORRELATION_ID: ${{ inputs.correlation_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_repository="${IMAGE_REPOSITORY,,}"
+          image_tag="sha-$SOURCE_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --platform linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --tag "$image_repository:$image_tag" \
+            --file source/Dockerfile \
+            source
+          docker push "$image_repository:$image_tag" 2>&1 | tee "$RUNNER_TEMP/qik-docker-push.log"
+          digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/qik-docker-push.log" | tail -n 1)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo "Docker did not return an immutable image digest." >&2
+            exit 1
+          }
+          echo "repository=$image_repository" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/release-manifest"
+          jq -n \
+            --arg source_repository "$SOURCE_REPOSITORY" \
+            --arg source_sha "$SOURCE_SHA" \
+            --arg correlation_id "$CORRELATION_ID" \
+            --arg release_repository "$GITHUB_REPOSITORY" \
+            --arg workflow_sha "$GITHUB_SHA" \
+            --arg image_repository "$image_repository" \
+            --arg digest "$digest" \
+            '{source_repository:$source_repository,source_sha:$source_sha,correlation_id:$correlation_id,release_repository:$release_repository,workflow_sha:$workflow_sha,image_repository:$image_repository,digest:$digest}' \
+            > "$RUNNER_TEMP/release-manifest/release-manifest.json"
+      - name: Upload the public build result
+        uses: actions/upload-artifact@615b319bd27bb32c3d64dca6b6ed6974d5fbe653 # v6.0.0
+        with:
+          name: qik-release-manifest
+          path: ${{ runner.temp }}/release-manifest/release-manifest.json
+          retention-days: 14
+          if-no-files-found: error
