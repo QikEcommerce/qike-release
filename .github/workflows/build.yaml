@@ -64,12 +64,12 @@ jobs:
             echo "repository=$repository"
             echo "full_name=$owner/$repository"
           } >> "$GITHUB_OUTPUT"
-      - name: Create source-read token for one private repo
+      - name: Create a read-scoped token for the private source
         id: source-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
-          app-id: ${{ secrets.QIK_CI_SOURCE_APP_ID }}
-          private-key: ${{ secrets.QIK_CI_SOURCE_PRIVATE_KEY }}
+          app-id: ${{ secrets.QIK_CI_APP_ID }}
+          private-key: ${{ secrets.QIK_CI_PRIVATE_KEY }}
           owner: ${{ steps.source.outputs.owner }}
           repositories: ${{ steps.source.outputs.repository }}
           permission-contents: read
