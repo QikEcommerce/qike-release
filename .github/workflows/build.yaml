@@ -43,11 +43,11 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CORRELATION_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]]
           [[ -n "$EXPECTED_DISPATCH_ACTOR" ]] || {
-            echo "Configure QIK_CI_ACTOR with the installed Qik Automation App bot login." >&2
+            echo "Configure QIK_CI_ACTOR with the installed Qik CD App bot login." >&2
             exit 1
           }
           [[ "${DISPATCH_ACTOR,,}" == "${EXPECTED_DISPATCH_ACTOR,,}" ]] || {
-            echo "Only the configured Qik Automation App may start public builds." >&2
+            echo "Only the configured Qik CD App may start public builds." >&2
             exit 1
           }
           [[ "$SOURCE_REPOSITORY" == */* ]]
