@@ -36,18 +36,18 @@ jobs:
           CORRELATION_ID: ${{ inputs.correlation_id }}
           RELEASE_OWNER: ${{ github.repository_owner }}
           DISPATCH_ACTOR: ${{ github.actor }}
-          EXPECTED_DISPATCH_ACTOR: ${{ vars.QIK_CI_DISPATCH_ACTOR }}
+          EXPECTED_DISPATCH_ACTOR: ${{ vars.QIK_CI_ACTOR }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CORRELATION_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]]
           [[ -n "$EXPECTED_DISPATCH_ACTOR" ]] || {
-            echo "Configure QIK_CI_DISPATCH_ACTOR with the installed dispatch App bot login." >&2
+            echo "Configure QIK_CI_ACTOR with the installed Qik CD App bot login." >&2
             exit 1
           }
           [[ "${DISPATCH_ACTOR,,}" == "${EXPECTED_DISPATCH_ACTOR,,}" ]] || {
-            echo "Only the configured dispatch App may start public builds." >&2
+            echo "Only the configured Qik CD App may start public builds." >&2
             exit 1
           }
           [[ "$SOURCE_REPOSITORY" == */* ]]
@@ -64,12 +64,12 @@ jobs:
             echo "repository=$repository"
             echo "full_name=$owner/$repository"
           } >> "$GITHUB_OUTPUT"
-      - name: Create source-read token for one private repo
+      - name: Create a read-scoped token for the private source
         id: source-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
-          app-id: ${{ secrets.QIK_CI_SOURCE_APP_ID }}
-          private-key: ${{ secrets.QIK_CI_SOURCE_PRIVATE_KEY }}
+          app-id: ${{ secrets.QIK_CI_APP_ID }}
+          private-key: ${{ secrets.QIK_CI_PRIVATE_KEY }}
           owner: ${{ steps.source.outputs.owner }}
           repositories: ${{ steps.source.outputs.repository }}
           permission-contents: read
